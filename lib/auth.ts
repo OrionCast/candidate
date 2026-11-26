@@ -1,16 +1,22 @@
 import "server-only"
+import { cookies } from "next/headers"
 import { redirect } from "next/navigation"
-import { createClient } from "@/lib/supabase/server"
+import { findActiveAdminById } from "@/lib/admins"
+import { SESSION_COOKIE, verifySession } from "@/lib/session"
 
 export type AdminUser = { id: string; email: string | null }
 
-/** Retourne l'administrateur connecté, ou null. Le rôle vient de app_metadata (non modifiable par l'utilisateur). */
+/**
+ * Retourne l'administrateur connecté, ou null. Le cookie signé prouve l'identité ; la base confirme
+ * que le compte existe toujours et est actif (un retrait de droits agit donc immédiatement).
+ */
 export async function getAdmin(): Promise<AdminUser | null> {
-  const supabase = await createClient()
-  const { data } = await supabase.auth.getClaims()
-  const claims = data?.claims
-  if (!claims || claims.app_metadata?.role !== "admin") return null
-  return { id: claims.sub, email: typeof claims.email === "string" ? claims.email : null }
+  const token = (await cookies()).get(SESSION_COOKIE)?.value
+  const session = await verifySession(token)
+  if (!session) return null
+
+  const admin = await findActiveAdminById(session.sub)
+  return admin ? { id: admin.id, email: admin.email } : null
 }
 
 /** À appeler au début de chaque page et Server Action admin : le proxy ne suffit pas. */

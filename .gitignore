@@ -40,3 +40,9 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# fichiers envoyés en local et paquets de déploiement
+/storage
+/deploy
+/patn-deploy.zip
+/patn-deploy.tar.gz

@@ -3,25 +3,10 @@ import { z } from "zod"
 import { getAdmin } from "@/lib/auth"
 import { STATUS_LABEL, isCandidateStatus } from "@/lib/candidate-status"
 import { formatDateOnly, formatDateTime } from "@/lib/format"
-import { createClient } from "@/lib/supabase/server"
+import { getCandidate, type CandidateRecord } from "@/lib/candidates"
+import { readStoredFile } from "@/lib/storage"
 
-type Candidate = {
-  ref: string
-  full_name: string
-  email: string | null
-  phone: string
-  city: string
-  address: string
-  date_of_birth: string | null
-  place_of_birth: string | null
-  bac_type: string | null
-  bac_year: number | null
-  specialty: string | null
-  status: string
-  created_at: string
-}
-
-function infoSheet(c: Candidate) {
+function infoSheet(c: CandidateRecord) {
   return [
     "CANDIDATURE - RÉPUBLIQUE DU CONGO",
     "========================================",
@@ -62,29 +47,30 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
     return Response.json({ error: "Identifiant invalide." }, { status: 400 })
   }
 
-  const supabase = await createClient()
-  const { data: row } = await supabase.from("candidates").select("*").eq("id", id).maybeSingle()
+  const row = await getCandidate(id)
   if (!row) return Response.json({ error: "Candidat introuvable." }, { status: 404 })
 
-  const folder = row.ref as string
+  const folder = row.ref
   const entries: Record<string, Uint8Array> = {
-    [`${folder}/INFORMATIONS_CANDIDAT.txt`]: strToU8(infoSheet(row as Candidate)),
+    [`${folder}/INFORMATIONS_CANDIDAT.txt`]: strToU8(infoSheet(row)),
   }
 
   const documents = [
-    { path: row.photo_file as string | null, name: "0_photo_profil" },
-    { path: row.id_file as string | null, name: "1_piece_identite" },
-    { path: row.diploma_file as string | null, name: "2_diplome" },
-    { path: row.cv_file as string | null, name: "3_CV" },
-    { path: row.motivation_file as string | null, name: "4_lettre_motivation" },
+    { path: row.photo_file, name: "0_photo_profil" },
+    { path: row.id_file, name: "1_piece_identite" },
+    { path: row.diploma_file, name: "2_diplome" },
+    { path: row.cv_file, name: "3_CV" },
+    { path: row.motivation_file, name: "4_lettre_motivation" },
   ]
 
   for (const { path, name } of documents) {
     if (!path) continue
-    const { data } = await supabase.storage.from("documents").download(path)
-    if (!data) continue
-    const extension = path.includes(".") ? path.slice(path.lastIndexOf(".")) : ".pdf"
-    entries[`${folder}/${name}${extension}`] = new Uint8Array(await data.arrayBuffer())
+    try {
+      const extension = path.includes(".") ? path.slice(path.lastIndexOf(".")) : ".pdf"
+      entries[`${folder}/${name}${extension}`] = new Uint8Array(await readStoredFile("documents", path))
+    } catch {
+      // Fichier absent du disque : on l'omet de l'archive plutôt que d'échouer.
+    }
   }
 
   // Niveau 0 : les PDF et images sont déjà compressés, inutile de les recompresser.

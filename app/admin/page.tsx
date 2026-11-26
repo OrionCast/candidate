@@ -17,10 +17,15 @@ import { listAdmins } from "@/lib/admins"
 import { requireAdmin } from "@/lib/auth"
 import { currentTime } from "@/lib/clock"
 import { fetchAllCandidates } from "@/lib/candidates"
-import { GALLERY_BUCKET, GALLERY_COLUMNS, mapGallery } from "@/lib/gallery"
-import { NEWS_COLUMNS, mapNews } from "@/lib/news"
-import { mapSettings } from "@/lib/site-settings"
-import { createClient } from "@/lib/supabase/server"
+import {
+  adminCities,
+  adminGallery,
+  adminNews,
+  adminPublication,
+  adminSettings,
+  adminSpecialties,
+  type NamedItem,
+} from "@/lib/admin-data"
 
 export default function AdminPage() {
   return (
@@ -39,33 +44,22 @@ function countBy(values: (string | null)[]) {
 
 async function Dashboard() {
   const admin = await requireAdmin()
-  const candidates = await fetchAllCandidates()
-  const supabase = await createClient()
-
-  const [publication, cityRows, specialtyRows, settingsRow, newsRows, galleryRows, admins] = await Promise.all([
-    supabase.from("publication").select("content, pdf_file").eq("id", 1).maybeSingle(),
-    supabase.from("cities").select("id, name, active").order("name"),
-    supabase.from("specialties").select("id, name, active").order("name"),
-    supabase.from("site_settings").select("*").eq("id", 1).maybeSingle(),
-    supabase.from("news").select(NEWS_COLUMNS).order("published_at", { ascending: false }),
-    supabase
-      .from("gallery_items")
-      .select(GALLERY_COLUMNS)
-      .order("sort_order", { ascending: true })
-      .order("created_at", { ascending: false }),
+  const [candidates, publication, cities, specialties, settings, news, gallery, admins] = await Promise.all([
+    fetchAllCandidates(),
+    adminPublication(),
+    adminCities(),
+    adminSpecialties(),
+    adminSettings(),
+    adminNews(),
+    adminGallery(),
     listAdmins(),
   ])
 
   const perCity = countBy(candidates.map((c) => c.city))
   const perSpecialty = countBy(candidates.map((c) => c.specialty))
 
-  const toItems = (rows: { id: string; name: string; active: boolean }[] | null, counts: Map<string, number>): ManagedItem[] =>
-    (rows ?? []).map((row) => ({ ...row, count: counts.get(row.name) ?? 0 }))
-
-  const publicUrl = (path: string) => supabase.storage.from(GALLERY_BUCKET).getPublicUrl(path).data.publicUrl
-  const gallery = (galleryRows.data ?? []).flatMap((row) => mapGallery(row, publicUrl) ?? [])
-  const news = (newsRows.data ?? []).map(mapNews)
-  const settings = mapSettings(settingsRow.data)
+  const toItems = (rows: NamedItem[], counts: Map<string, number>): ManagedItem[] =>
+    rows.map((row) => ({ ...row, count: counts.get(row.name) ?? 0 }))
 
   const stats = [
     { label: "Total des candidatures", value: candidates.length, icon: <FileTextIcon size={24} />, tone: "bg-congo text-white" },
@@ -116,7 +110,7 @@ async function Dashboard() {
               description="Proposées sur le formulaire de candidature. Une ville désactivée disparaît du formulaire mais reste dans les filtres et l'historique."
               icon={<MapPinIcon size={18} />}
               iconTone="bg-gold text-gold-ink"
-              items={toItems(cityRows.data, perCity)}
+              items={toItems(cities, perCity)}
               countNoun="candidature"
               placeholder="Nom de la nouvelle ville"
               emptyText="Aucune ville. Ajoutez-en une pour ouvrir les candidatures."
@@ -128,14 +122,14 @@ async function Dashboard() {
               description="Proposées sur le formulaire de candidature. Une spécialité désactivée disparaît du formulaire mais reste dans l'historique."
               icon={<FileTextIcon size={18} />}
               iconTone="bg-congo text-white"
-              items={toItems(specialtyRows.data, perSpecialty)}
+              items={toItems(specialties, perSpecialty)}
               countNoun="candidature"
               placeholder="Nom de la nouvelle spécialité"
               emptyText="Aucune spécialité. Ajoutez-en une pour ouvrir les candidatures."
               renameNote="Renommer ne change pas les candidatures déjà déposées : elles gardent l'ancien nom."
               actions={{ add: addSpecialty, rename: renameSpecialty, setActive: setSpecialtyActive }}
             />
-            <ResultsForm initialContent={publication.data?.content ?? ""} hasPdf={Boolean(publication.data?.pdf_file)} />
+            <ResultsForm initialContent={publication.content} hasPdf={publication.hasPdf} />
             <AdminsCard admins={admins} currentUserId={admin.id} />
           </>
         }

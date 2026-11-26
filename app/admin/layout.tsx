@@ -7,6 +7,9 @@ export const metadata: Metadata = {
   robots: { index: false, follow: false },
 }
 
+/** Les pages lisent la base de données : elles sont rendues à chaque visite, jamais à la construction. */
+export const dynamic = "force-dynamic"
+
 export default function AdminLayout({ children }: LayoutProps<"/admin">) {
   return (
     <>

@@ -3,7 +3,6 @@
 import { HugeiconsIcon } from "@hugeicons/react"
 import { Add01Icon, UserIcon } from "@hugeicons/core-free-icons"
 import { useEffect, useRef, useState } from "react"
-import { finalizeApplication, prepareApplication } from "@/app/(site)/candidature/actions"
 import { ArrowRightIcon, CheckIcon } from "@/components/site/icons"
 import { FlagBar } from "@/components/site/flag-bar"
 import { Button } from "@/components/ui/button"
@@ -12,7 +11,6 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Spinner } from "@/components/ui/spinner"
-import { createBrowserSupabase } from "@/lib/supabase/browser"
 import {
   BAC_TYPES,
   DOCUMENT_KINDS,
@@ -143,35 +141,20 @@ export function ApplyForm({ cities, specialties, bacYears }: ApplyFormProps) {
 
     setPending(true)
     try {
-      const meta = Object.fromEntries(
-        DOCUMENT_KINDS.map((kind) => {
-          const file = files[kind]
-          return [kind, file ? { name: file.name, type: file.type, size: file.size } : null]
-        })
-      )
-
-      const prepared = await prepareApplication({ applicant: applicant.data, files: meta })
-      if (!prepared.ok) return setError(prepared.error)
-
-      const storage = createBrowserSupabase().storage.from("documents")
-      const uploads = await Promise.all(
-        DOCUMENT_KINDS.flatMap((kind) => {
-          const file = files[kind]
-          const upload = prepared.uploads[kind]
-          if (!file || !upload) return []
-          return [storage.uploadToSignedUrl(upload.path, upload.token, file, { contentType: file.type })]
-        })
-      )
-      if (uploads.some((upload) => upload.error)) {
-        return setError("L'envoi d'un document a échoué. Vérifiez votre connexion et réessayez.")
-      }
-
-      const result = await finalizeApplication({
-        ref: prepared.ref,
-        applicant: applicant.data,
-        paths: Object.fromEntries(DOCUMENT_KINDS.map((kind) => [kind, prepared.uploads[kind]?.path ?? null])),
+      const body = new FormData()
+      Object.entries(applicant.data).forEach(([name, value]) => body.append(name, value))
+      DOCUMENT_KINDS.forEach((kind) => {
+        const file = files[kind]
+        if (file) body.append(kind, file)
       })
-      if (!result.ok) return setError(result.error)
+
+      const response = await fetch("/api/candidatures", { method: "POST", body })
+      if (response.status === 413) return setError("Les fichiers sont trop volumineux pour être envoyés.")
+
+      const result = (await response.json().catch(() => null)) as { ok?: boolean; reference?: string; error?: string } | null
+      if (!response.ok || !result?.ok || !result.reference) {
+        return setError(result?.error ?? "Erreur lors de l'envoi. Veuillez réessayer.")
+      }
 
       setReference(result.reference)
       setCopied(false)

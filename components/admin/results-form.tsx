@@ -1,14 +1,13 @@
 "use client"
 
 import { useState } from "react"
-import { prepareResultsUpload, publishResults } from "@/app/admin/actions"
+import { publishResults } from "@/app/admin/actions"
 import { FlagIcon, SendIcon } from "@/components/site/icons"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Spinner } from "@/components/ui/spinner"
 import { Textarea } from "@/components/ui/textarea"
-import { createBrowserSupabase } from "@/lib/supabase/browser"
 import { MAX_FILE_SIZE } from "@/lib/validation"
 
 export function ResultsForm({ initialContent, hasPdf }: { initialContent: string; hasPdf: boolean }) {
@@ -32,14 +31,14 @@ export function ResultsForm({ initialContent, hasPdf }: { initialContent: string
         if (file.type !== "application/pdf" || file.size > MAX_FILE_SIZE) {
           return setStatus({ text: "Le document doit être un PDF de 30 Mo maximum.", error: true })
         }
-        const prepared = await prepareResultsUpload({ type: file.type, size: file.size })
-        if (!prepared.ok) return setStatus({ text: prepared.error, error: true })
-
-        const { error } = await createBrowserSupabase()
-          .storage.from("results")
-          .uploadToSignedUrl(prepared.path, prepared.token, file, { contentType: file.type })
-        if (error) return setStatus({ text: "L'envoi du PDF a échoué.", error: true })
-        pdfPath = prepared.path
+        const body = new FormData()
+        body.append("file", file)
+        const response = await fetch("/api/admin/uploads/results", { method: "POST", body })
+        const uploaded = (await response.json().catch(() => null)) as { ok?: boolean; path?: string; error?: string } | null
+        if (!response.ok || !uploaded?.ok || !uploaded.path) {
+          return setStatus({ text: uploaded?.error ?? "L'envoi du PDF a échoué.", error: true })
+        }
+        pdfPath = uploaded.path
       }
 
       const result = await publishResults({ content, pdfPath })

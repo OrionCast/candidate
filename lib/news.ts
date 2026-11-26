@@ -28,6 +28,8 @@ export type NewsItem = {
 /** Actualité complète, telle que l'administrateur la modifie. */
 export type NewsRecord = NewsItem & { published: boolean }
 
+import { toIso } from "@/lib/iso"
+
 type NewsRow = {
   id: string
   title: string
@@ -39,7 +41,7 @@ type NewsRow = {
   link_label: string
   link_href: string
   meta: string
-  published: boolean
+  published: boolean | number
   published_at: string
 }
 
@@ -55,10 +57,8 @@ export function mapNews(row: NewsRow): NewsRecord {
     linkLabel: row.link_label,
     linkHref: row.link_href,
     meta: row.meta,
-    published: row.published,
-    publishedAt: row.published_at,
+    published: Boolean(row.published),
+    publishedAt: toIso(row.published_at) ?? "",
   }
 }
 
-export const NEWS_COLUMNS =
-  "id, title, body, category, badge, tone, kicker, link_label, link_href, meta, published, published_at"

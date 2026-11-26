@@ -1,3 +1,5 @@
+import { toIso } from "@/lib/iso"
+
 /** Réglages du site gérés depuis l'administration (une seule ligne en base). */
 export type SiteSettings = {
   applyOpensAt: string | null
@@ -26,7 +28,7 @@ export const DEFAULT_SETTINGS: SiteSettings = {
 type SettingsRow = {
   apply_opens_at: string | null
   apply_closes_at: string | null
-  enforce_window: boolean
+  enforce_window: boolean | number
   places_count: number
   phone_primary: string
   phone_secondary: string
@@ -37,10 +39,10 @@ type SettingsRow = {
 export function mapSettings(row: SettingsRow | null | undefined): SiteSettings {
   if (!row) return DEFAULT_SETTINGS
   return {
-    applyOpensAt: row.apply_opens_at,
-    applyClosesAt: row.apply_closes_at,
-    enforceWindow: row.enforce_window,
-    placesCount: row.places_count,
+    applyOpensAt: toIso(row.apply_opens_at),
+    applyClosesAt: toIso(row.apply_closes_at),
+    enforceWindow: Boolean(row.enforce_window),
+    placesCount: Number(row.places_count),
     phonePrimary: row.phone_primary,
     phoneSecondary: row.phone_secondary,
     contactEmail: row.contact_email,

@@ -1,5 +1,4 @@
 import Link from "next/link"
-import { connection } from "next/server"
 import { ApplyForm } from "@/components/site/apply-form"
 import { ClockIcon } from "@/components/site/icons"
 import { getActiveCities } from "@/lib/cities"
@@ -51,9 +50,6 @@ function Closed({ state, settings }: { state: Exclude<ApplicationState, "open">;
 
 /** Affiche le formulaire quand l'appel est ouvert, sinon un message explicatif. */
 export async function ApplyFormSection() {
-  // L'ouverture dépend de l'heure : cette partie est rendue à chaque visite.
-  await connection()
-
   const [cities, specialties, settings] = await Promise.all([getActiveCities(), getActiveSpecialties(), getSiteSettings()])
 
   const state = applicationState(settings, currentTime())

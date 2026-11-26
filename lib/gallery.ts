@@ -37,8 +37,6 @@ export type GalleryEntry = {
   uploaded: boolean
 }
 
-export const GALLERY_BUCKET = "gallery"
-
 export const GALLERY_MIMES: Record<string, string> = {
   "image/jpeg": "jpg",
   "image/png": "png",
@@ -55,14 +53,14 @@ type GalleryRow = {
   size: GallerySize | null
   image_path: string | null
   external_url: string | null
-  published: boolean
+  published: boolean | number
 }
 
-export const GALLERY_COLUMNS = "id, category, title, place, size, image_path, external_url, published"
+/** Adresse publique d'une photo envoyée sur le site. */
+export const galleryUrl = (path: string) => `/api/files/gallery/${path}`
 
-/** `publicUrl` transforme le chemin d'un fichier du bucket en adresse publique. */
-export function mapGallery(row: GalleryRow, publicUrl: (path: string) => string): GalleryEntry | null {
-  const src = row.image_path ? publicUrl(row.image_path) : row.external_url
+export function mapGallery(row: GalleryRow): GalleryEntry | null {
+  const src = row.image_path ? galleryUrl(row.image_path) : row.external_url
   if (!src) return null
   return {
     id: row.id,
@@ -71,7 +69,7 @@ export function mapGallery(row: GalleryRow, publicUrl: (path: string) => string)
     src,
     title: row.title,
     place: row.place,
-    published: row.published,
+    published: Boolean(row.published),
     uploaded: Boolean(row.image_path),
   }
 }

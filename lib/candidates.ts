@@ -1,6 +1,7 @@
 import "server-only"
+import { query, queryOne } from "@/lib/db"
 import type { CandidateStatus } from "@/lib/candidate-status"
-import { createClient } from "@/lib/supabase/server"
+import { toIso } from "@/lib/iso"
 
 export type CandidateRow = {
   id: string
@@ -17,47 +18,53 @@ export type CandidateRow = {
   specialty: string | null
   photo_file: string | null
   status: CandidateStatus
-  /** URL signée de la photo (valable 1 h), pour les vignettes du tableau. */
+  /** Adresse (réservée à l'administrateur connecté) de la photo, pour les vignettes du tableau. */
   photo_url: string | null
   created_at: string
 }
 
-const PAGE = 1000
-const SIGN_CHUNK = 100
-const PHOTO_URL_TTL = 60 * 60
+/** Fiche complète telle qu'elle est stockée en base (utile pour le ZIP et l'aperçu des documents). */
+export type CandidateRecord = Omit<CandidateRow, "photo_url"> & {
+  id_file: string
+  diploma_file: string
+  cv_file: string
+  motivation_file: string
+}
 
-/** Lit toutes les candidatures (PostgREST plafonne à 1000 lignes par requête). */
+type Raw = Omit<CandidateRecord, "created_at" | "bac_year"> & { created_at: string; bac_year: number | null }
+
+const normalize = (row: Raw): CandidateRecord => ({
+  ...row,
+  bac_year: row.bac_year === null ? null : Number(row.bac_year),
+  created_at: toIso(row.created_at) ?? row.created_at,
+})
+
+export const adminFileUrl = (candidateId: string, kind: string) => `/api/admin/files/${candidateId}/${kind}`
+
+/** Toutes les candidatures, de la plus récente à la plus ancienne. */
 export async function fetchAllCandidates(): Promise<CandidateRow[]> {
-  const supabase = await createClient()
-  const rows: Omit<CandidateRow, "photo_url">[] = []
-
-  for (let from = 0; ; from += PAGE) {
-    const { data, error } = await supabase
-      .from("candidates")
-      .select(
-        "id, ref, full_name, email, phone, city, address, date_of_birth, place_of_birth, bac_type, bac_year, specialty, photo_file, status, created_at"
-      )
-      .order("created_at", { ascending: false })
-      .range(from, from + PAGE - 1)
-    if (error) throw new Error("Lecture des candidatures impossible.")
-    rows.push(...data)
-    if (data.length < PAGE) break
-  }
-
-  // Une seule requête de signature par lot de photos plutôt qu'une par candidat.
-  const urlByPath = new Map<string, string>()
-  const paths = rows.map((row) => row.photo_file).filter((path): path is string => Boolean(path))
-  for (let i = 0; i < paths.length; i += SIGN_CHUNK) {
-    const { data } = await supabase.storage
-      .from("documents")
-      .createSignedUrls(paths.slice(i, i + SIGN_CHUNK), PHOTO_URL_TTL)
-    data?.forEach((item) => {
-      if (item.path && item.signedUrl) urlByPath.set(item.path, item.signedUrl)
-    })
-  }
-
-  return rows.map((row) => ({
-    ...row,
-    photo_url: row.photo_file ? (urlByPath.get(row.photo_file) ?? null) : null,
+  const rows = await query<Raw>("SELECT * FROM candidates ORDER BY created_at DESC")
+  return rows.map(normalize).map((row) => ({
+    id: row.id,
+    ref: row.ref,
+    full_name: row.full_name,
+    email: row.email,
+    phone: row.phone,
+    city: row.city,
+    address: row.address,
+    date_of_birth: row.date_of_birth,
+    place_of_birth: row.place_of_birth,
+    bac_type: row.bac_type,
+    bac_year: row.bac_year,
+    specialty: row.specialty,
+    photo_file: row.photo_file,
+    status: row.status,
+    photo_url: row.photo_file ? adminFileUrl(row.id, "photo") : null,
+    created_at: row.created_at,
   }))
+}
+
+export async function getCandidate(id: string): Promise<CandidateRecord | null> {
+  const row = await queryOne<Raw>("SELECT * FROM candidates WHERE id = ?", [id])
+  return row ? normalize(row) : null
 }

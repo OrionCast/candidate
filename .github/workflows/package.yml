@@ -1,0 +1,33 @@
+name: Paquet de déploiement
+
+# Construit sous Linux le dossier à envoyer sur le serveur Node.js de l'hébergeur
+# (un paquet construit sous Windows serait incomplet).
+# Lancement : à chaque mise à jour de la branche main, ou à la main depuis l'onglet « Actions ».
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # La version de pnpm est lue dans le champ « packageManager » de package.json.
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - run: sh scripts/make-package.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: patn-deploy
+          path: patn-deploy.zip
+          retention-days: 30

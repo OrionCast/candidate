@@ -1,21 +1,17 @@
 "use server"
 
-import { randomBytes } from "node:crypto"
-import { refresh, updateTag } from "next/cache"
+import { randomUUID } from "node:crypto"
+import { revalidatePath } from "next/cache"
 import { z } from "zod"
+import { createAdmin, deactivateAdmin } from "@/lib/admins"
 import { requireAdmin } from "@/lib/auth"
+import { invalidate } from "@/lib/cache"
 import { isCandidateStatus } from "@/lib/candidate-status"
-import {
-  GALLERY_BUCKET,
-  GALLERY_CATEGORY_IDS,
-  GALLERY_MAX_SIZE,
-  GALLERY_MIMES,
-  GALLERY_SIZES,
-} from "@/lib/gallery"
+import { isDuplicateError, queryOne, run } from "@/lib/db"
+import { GALLERY_CATEGORY_IDS, GALLERY_SIZES } from "@/lib/gallery"
 import { NEWS_CATEGORIES, NEWS_TONES } from "@/lib/news"
 import { fromBrazzavilleDate } from "@/lib/site-settings"
-import { createAdminClient } from "@/lib/supabase/admin"
-import { createClient } from "@/lib/supabase/server"
+import { fileSize, removeStoredFiles } from "@/lib/storage"
 import { specialtyNameSchema } from "@/lib/validation"
 
 type Result = { ok: true } | { ok: false; error: string }
@@ -24,14 +20,14 @@ const fail = (error: string) => ({ ok: false as const, error })
 const firstIssue = (error: z.ZodError) => error.issues[0]?.message ?? "Données invalides."
 
 /** Invalide le cache public concerné et rafraîchit l'écran de l'administrateur. */
-function changed(tag: string): Result {
-  updateTag(tag)
-  refresh()
+function changed(tag?: string): Result {
+  if (tag) invalidate(tag)
+  revalidatePath("/admin")
   return { ok: true }
 }
 
-const dbFailure = (error: { code?: string } | null, fallback: string, duplicate?: string) =>
-  fail(error?.code === "23505" && duplicate ? duplicate : fallback)
+const dbFailure = (error: unknown, fallback: string, duplicate?: string) =>
+  fail(isDuplicateError(error) && duplicate ? duplicate : fallback)
 
 // ───────────── Réglages du site ─────────────
 
@@ -58,22 +54,24 @@ export async function updateSettings(input: unknown): Promise<Result> {
   if (!parsed.success) return fail(firstIssue(parsed.error))
   const v = parsed.data
 
-  const supabase = await createClient()
-  const { error } = await supabase
-    .from("site_settings")
-    .update({
-      apply_opens_at: v.opensOn ? fromBrazzavilleDate(v.opensOn, false) : null,
-      apply_closes_at: v.closesOn ? fromBrazzavilleDate(v.closesOn, true) : null,
-      enforce_window: v.enforceWindow,
-      places_count: v.placesCount,
-      phone_primary: v.phonePrimary,
-      phone_secondary: v.phoneSecondary,
-      contact_email: v.contactEmail,
-      address: v.address,
-      updated_at: new Date().toISOString(),
-    })
-    .eq("id", 1)
-  return error ? fail("L'enregistrement des réglages a échoué.") : changed("settings")
+  await run(
+    `UPDATE site_settings
+        SET apply_opens_at = ?, apply_closes_at = ?, enforce_window = ?, places_count = ?,
+            phone_primary = ?, phone_secondary = ?, contact_email = ?, address = ?, updated_at = ?
+      WHERE id = 1`,
+    [
+      v.opensOn ? new Date(fromBrazzavilleDate(v.opensOn, false)) : null,
+      v.closesOn ? new Date(fromBrazzavilleDate(v.closesOn, true)) : null,
+      v.enforceWindow ? 1 : 0,
+      v.placesCount,
+      v.phonePrimary,
+      v.phoneSecondary,
+      v.contactEmail,
+      v.address,
+      new Date(),
+    ]
+  )
+  return changed("settings")
 }
 
 // ───────────── Spécialités ─────────────
@@ -83,9 +81,12 @@ export async function addSpecialty(input: unknown): Promise<Result> {
   const name = specialtyNameSchema.safeParse(input)
   if (!name.success) return fail(firstIssue(name.error))
 
-  const supabase = await createClient()
-  const { error } = await supabase.from("specialties").insert({ name: name.data })
-  return error ? dbFailure(error, "L'ajout a échoué.", "Cette spécialité existe déjà.") : changed("specialties")
+  try {
+    await run("INSERT INTO specialties (id, name, active, created_at) VALUES (UUID(), ?, 1, ?)", [name.data, new Date()])
+    return changed("specialties")
+  } catch (error) {
+    return dbFailure(error, "L'ajout a échoué.", "Cette spécialité existe déjà.")
+  }
 }
 
 /** Renomme une spécialité. Les candidatures déjà déposées gardent l'ancien nom. */
@@ -96,9 +97,12 @@ export async function renameSpecialty(id: unknown, input: unknown): Promise<Resu
   if (!specialtyId.success) return fail("Spécialité invalide.")
   if (!name.success) return fail(firstIssue(name.error))
 
-  const supabase = await createClient()
-  const { error } = await supabase.from("specialties").update({ name: name.data }).eq("id", specialtyId.data)
-  return error ? dbFailure(error, "Le renommage a échoué.", "Cette spécialité existe déjà.") : changed("specialties")
+  try {
+    await run("UPDATE specialties SET name = ? WHERE id = ?", [name.data, specialtyId.data])
+    return changed("specialties")
+  } catch (error) {
+    return dbFailure(error, "Le renommage a échoué.", "Cette spécialité existe déjà.")
+  }
 }
 
 export async function setSpecialtyActive(id: unknown, active: unknown): Promise<Result> {
@@ -106,9 +110,8 @@ export async function setSpecialtyActive(id: unknown, active: unknown): Promise<
   const specialtyId = z.uuid().safeParse(id)
   if (!specialtyId.success || typeof active !== "boolean") return fail("Requête invalide.")
 
-  const supabase = await createClient()
-  const { error } = await supabase.from("specialties").update({ active }).eq("id", specialtyId.data)
-  return error ? fail("La modification a échoué.") : changed("specialties")
+  await run("UPDATE specialties SET active = ? WHERE id = ?", [active ? 1 : 0, specialtyId.data])
+  return changed("specialties")
 }
 
 // ───────────── Statut des candidatures ─────────────
@@ -118,11 +121,8 @@ export async function setCandidateStatus(id: unknown, status: unknown): Promise<
   const candidateId = z.uuid().safeParse(id)
   if (!candidateId.success || !isCandidateStatus(status)) return fail("Requête invalide.")
 
-  const supabase = await createClient()
-  const { error } = await supabase.from("candidates").update({ status }).eq("id", candidateId.data)
-  if (error) return fail("Le changement de statut a échoué.")
-  refresh()
-  return { ok: true }
+  await run("UPDATE candidates SET status = ? WHERE id = ?", [status, candidateId.data])
+  return changed()
 }
 
 // ───────────── Actualités ─────────────
@@ -153,14 +153,24 @@ export async function saveNews(input: unknown): Promise<Result> {
   await requireAdmin()
   const parsed = newsSchema.safeParse(input)
   if (!parsed.success) return fail(firstIssue(parsed.error))
-  const { id, linkLabel, linkHref, ...rest } = parsed.data
+  const n = parsed.data
+  const published = n.published ? 1 : 0
 
-  const row = { ...rest, link_label: linkLabel, link_href: linkHref }
-  const supabase = await createClient()
-  const { error } = id
-    ? await supabase.from("news").update(row).eq("id", id)
-    : await supabase.from("news").insert(row)
-  return error ? fail("L'enregistrement de l'actualité a échoué.") : changed("news")
+  if (n.id) {
+    await run(
+      `UPDATE news SET title = ?, body = ?, category = ?, badge = ?, tone = ?, kicker = ?,
+              link_label = ?, link_href = ?, meta = ?, published = ? WHERE id = ?`,
+      [n.title, n.body, n.category, n.badge, n.tone, n.kicker, n.linkLabel, n.linkHref, n.meta, published, n.id]
+    )
+  } else {
+    const now = new Date()
+    await run(
+      `INSERT INTO news (id, title, body, category, badge, tone, kicker, link_label, link_href, meta, published, published_at, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [randomUUID(), n.title, n.body, n.category, n.badge, n.tone, n.kicker, n.linkLabel, n.linkHref, n.meta, published, now, now]
+    )
+  }
+  return changed("news")
 }
 
 export async function setNewsPublished(id: unknown, published: unknown): Promise<Result> {
@@ -168,9 +178,8 @@ export async function setNewsPublished(id: unknown, published: unknown): Promise
   const newsId = z.uuid().safeParse(id)
   if (!newsId.success || typeof published !== "boolean") return fail("Requête invalide.")
 
-  const supabase = await createClient()
-  const { error } = await supabase.from("news").update({ published }).eq("id", newsId.data)
-  return error ? fail("La modification a échoué.") : changed("news")
+  await run("UPDATE news SET published = ? WHERE id = ?", [published ? 1 : 0, newsId.data])
+  return changed("news")
 }
 
 export async function deleteNews(id: unknown): Promise<Result> {
@@ -178,17 +187,11 @@ export async function deleteNews(id: unknown): Promise<Result> {
   const newsId = z.uuid().safeParse(id)
   if (!newsId.success) return fail("Requête invalide.")
 
-  const supabase = await createClient()
-  const { error } = await supabase.from("news").delete().eq("id", newsId.data)
-  return error ? fail("La suppression a échoué.") : changed("news")
+  await run("DELETE FROM news WHERE id = ?", [newsId.data])
+  return changed("news")
 }
 
 // ───────────── Galerie ─────────────
-
-const galleryFileSchema = z.object({
-  type: z.string().refine((t) => t in GALLERY_MIMES, "Format accepté : JPG, PNG ou WebP."),
-  size: z.number().int().positive().max(GALLERY_MAX_SIZE, "La photo dépasse 10 Mo."),
-})
 
 const galleryFields = {
   category: z.enum(GALLERY_CATEGORY_IDS, "Catégorie invalide."),
@@ -197,37 +200,25 @@ const galleryFields = {
   size: z.enum(GALLERY_SIZES).nullable(),
 }
 
-/** Étape 1 de l'ajout d'une photo : URL signée pour l'envoyer directement dans le bucket. */
-export async function prepareGalleryUpload(
-  input: unknown
-): Promise<{ ok: true; path: string; token: string } | { ok: false; error: string }> {
-  await requireAdmin()
-  const file = galleryFileSchema.safeParse(input)
-  if (!file.success) return fail(firstIssue(file.error))
-
-  const path = `${randomBytes(12).toString("hex")}.${GALLERY_MIMES[file.data.type]}`
-  const { data, error } = await createAdminClient().storage.from(GALLERY_BUCKET).createSignedUploadUrl(path)
-  if (error || !data) return fail("Impossible de préparer l'envoi de la photo.")
-  return { ok: true, path, token: data.token }
-}
-
-/** Étape 2 : enregistre la photo une fois envoyée. */
+/** Enregistre une photo déjà envoyée par /api/admin/uploads/gallery. */
 export async function addGalleryItem(input: unknown): Promise<Result> {
   await requireAdmin()
   const parsed = z
     .object({ ...galleryFields, imagePath: z.string().regex(/^[a-f0-9]{24}\.(jpg|png|webp)$/) })
     .safeParse(input)
   if (!parsed.success) return fail(firstIssue(parsed.error))
-  const { imagePath, ...fields } = parsed.data
+  const { imagePath, category, title, place, size } = parsed.data
 
-  const storage = createAdminClient().storage.from(GALLERY_BUCKET)
-  const { data: found } = await storage.list("", { search: imagePath })
-  if (!found?.some((object) => object.name === imagePath)) return fail("La photo n'a pas été reçue. Réessayez.")
+  if ((await fileSize("gallery", imagePath)) === null) return fail("La photo n'a pas été reçue. Réessayez.")
 
-  const supabase = await createClient()
-  const { error } = await supabase.from("gallery_items").insert({ ...fields, image_path: imagePath, sort_order: 0 })
-  if (error) {
-    await storage.remove([imagePath])
+  try {
+    await run(
+      `INSERT INTO gallery_items (id, category, title, place, size, image_path, published, sort_order, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, 1, 0, ?)`,
+      [randomUUID(), category, title, place, size, imagePath, new Date()]
+    )
+  } catch {
+    await removeStoredFiles("gallery", [imagePath])
     return fail("L'enregistrement de la photo a échoué.")
   }
   return changed("gallery")
@@ -239,10 +230,16 @@ export async function updateGalleryItem(id: unknown, input: unknown): Promise<Re
   const parsed = z.object(galleryFields).safeParse(input)
   if (!itemId.success) return fail("Photo invalide.")
   if (!parsed.success) return fail(firstIssue(parsed.error))
+  const { category, title, place, size } = parsed.data
 
-  const supabase = await createClient()
-  const { error } = await supabase.from("gallery_items").update(parsed.data).eq("id", itemId.data)
-  return error ? fail("La modification a échoué.") : changed("gallery")
+  await run("UPDATE gallery_items SET category = ?, title = ?, place = ?, size = ? WHERE id = ?", [
+    category,
+    title,
+    place,
+    size,
+    itemId.data,
+  ])
+  return changed("gallery")
 }
 
 export async function setGalleryPublished(id: unknown, published: unknown): Promise<Result> {
@@ -250,9 +247,8 @@ export async function setGalleryPublished(id: unknown, published: unknown): Prom
   const itemId = z.uuid().safeParse(id)
   if (!itemId.success || typeof published !== "boolean") return fail("Requête invalide.")
 
-  const supabase = await createClient()
-  const { error } = await supabase.from("gallery_items").update({ published }).eq("id", itemId.data)
-  return error ? fail("La modification a échoué.") : changed("gallery")
+  await run("UPDATE gallery_items SET published = ? WHERE id = ?", [published ? 1 : 0, itemId.data])
+  return changed("gallery")
 }
 
 export async function deleteGalleryItem(id: unknown): Promise<Result> {
@@ -260,12 +256,9 @@ export async function deleteGalleryItem(id: unknown): Promise<Result> {
   const itemId = z.uuid().safeParse(id)
   if (!itemId.success) return fail("Requête invalide.")
 
-  const supabase = await createClient()
-  const { data: item } = await supabase.from("gallery_items").select("image_path").eq("id", itemId.data).maybeSingle()
-  const { error } = await supabase.from("gallery_items").delete().eq("id", itemId.data)
-  if (error) return fail("La suppression a échoué.")
-
-  if (item?.image_path) await createAdminClient().storage.from(GALLERY_BUCKET).remove([item.image_path])
+  const item = await queryOne<{ image_path: string | null }>("SELECT image_path FROM gallery_items WHERE id = ?", [itemId.data])
+  await run("DELETE FROM gallery_items WHERE id = ?", [itemId.data])
+  await removeStoredFiles("gallery", [item?.image_path])
   return changed("gallery")
 }
 
@@ -276,36 +269,24 @@ const newAdminSchema = z.object({
   password: z.string().min(8, "Le mot de passe doit comporter au moins 8 caractères.").max(72),
 })
 
-/** Crée un compte administrateur (e-mail confirmé d'office, rôle dans app_metadata). */
+/** Crée un compte administrateur avec un mot de passe initial. */
 export async function createAdminAccount(input: unknown): Promise<Result> {
   await requireAdmin()
   const parsed = newAdminSchema.safeParse(input)
   if (!parsed.success) return fail(firstIssue(parsed.error))
 
-  const { error } = await createAdminClient().auth.admin.createUser({
-    email: parsed.data.email,
-    password: parsed.data.password,
-    email_confirm: true,
-    app_metadata: { role: "admin" },
-  })
-  if (error) {
-    return fail(/already|registered|exists/i.test(error.message) ? "Un compte existe déjà avec cette adresse." : "La création du compte a échoué.")
-  }
-  refresh()
-  return { ok: true }
+  const outcome = await createAdmin(parsed.data.email, parsed.data.password)
+  if (outcome === "duplicate") return fail("Un compte existe déjà avec cette adresse.")
+  return changed()
 }
 
-/** Retire les droits d'administration d'un compte (le compte lui-même est conservé). */
+/** Retire les droits d'administration d'un compte (le compte est désactivé, pas supprimé). */
 export async function revokeAdminAccount(userId: unknown): Promise<Result> {
   const current = await requireAdmin()
   const id = z.uuid().safeParse(userId)
   if (!id.success) return fail("Compte invalide.")
   if (id.data === current.id) return fail("Vous ne pouvez pas retirer vos propres droits.")
 
-  const { error } = await createAdminClient().auth.admin.updateUserById(id.data, {
-    app_metadata: { role: null },
-  })
-  if (error) return fail("La modification a échoué.")
-  refresh()
-  return { ok: true }
+  await deactivateAdmin(id.data)
+  return changed()
 }

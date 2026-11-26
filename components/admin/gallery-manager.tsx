@@ -4,7 +4,6 @@ import { useRef, useState, useTransition } from "react"
 import {
   addGalleryItem,
   deleteGalleryItem,
-  prepareGalleryUpload,
   setGalleryPublished,
   updateGalleryItem,
 } from "@/app/admin/content-actions"
@@ -18,7 +17,6 @@ import { Spinner } from "@/components/ui/spinner"
 import { Switch } from "@/components/ui/switch"
 import {
   CATEGORY_LABEL,
-  GALLERY_BUCKET,
   GALLERY_CATEGORIES,
   GALLERY_MAX_SIZE,
   GALLERY_MIMES,
@@ -27,7 +25,7 @@ import {
   type GalleryEntry,
   type GallerySize,
 } from "@/lib/gallery"
-import { createBrowserSupabase } from "@/lib/supabase/browser"
+import { resizeImage } from "@/lib/client-image"
 
 type Fields = { category: GalleryCategory; title: string; place: string; size: GallerySize | "normal" }
 
@@ -110,15 +108,16 @@ export function GalleryManager({ items }: { items: GalleryEntry[] }) {
     if (!(file.type in GALLERY_MIMES)) return { ok: false, error: "Format accepté : JPG, PNG ou WebP." }
     if (file.size > GALLERY_MAX_SIZE) return { ok: false, error: "La photo dépasse 10 Mo." }
 
-    const prepared = await prepareGalleryUpload({ type: file.type, size: file.size })
-    if (!prepared.ok) return prepared
+    // La photo est réduite avant l'envoi : le serveur n'a pas à la redimensionner et la galerie reste légère.
+    const body = new FormData()
+    body.append("file", await resizeImage(file))
+    const response = await fetch("/api/admin/uploads/gallery", { method: "POST", body })
+    const uploaded = (await response.json().catch(() => null)) as { ok?: boolean; path?: string; error?: string } | null
+    if (!response.ok || !uploaded?.ok || !uploaded.path) {
+      return { ok: false, error: uploaded?.error ?? "L'envoi de la photo a échoué." }
+    }
 
-    const { error } = await createBrowserSupabase()
-      .storage.from(GALLERY_BUCKET)
-      .uploadToSignedUrl(prepared.path, prepared.token, file, { contentType: file.type })
-    if (error) return { ok: false, error: "L'envoi de la photo a échoué." }
-
-    return addGalleryItem({ ...payload(fields), imagePath: prepared.path })
+    return addGalleryItem({ ...payload(fields), imagePath: uploaded.path })
   }
 
   return (

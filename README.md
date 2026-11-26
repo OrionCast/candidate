@@ -1,36 +1,31 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Portail de candidature — Formation PATN (CCIAMB)
 
-## Getting Started
+Application Next.js (React, TypeScript, Tailwind, shadcn/ui) avec une base **MySQL / MariaDB**, une
+connexion administrateur propre à l'application et les fichiers stockés sur le disque du serveur.
+Aucun service externe n'est nécessaire.
 
-First, run the development server:
+## Pages
 
-```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
-```
+- Public : accueil, actualités, galerie, candidature, contact.
+- Administration (`/admin`) : suivi des candidatures (statut, ZIP, export CSV), actualités, galerie, réglages
+  (période d'appel, coordonnées, villes, spécialités, résultats) et comptes administrateurs.
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+## Démarrer en local
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+1. Créez une base MySQL / MariaDB et importez [`db/schema.sql`](db/schema.sql).
+2. Copiez [`.env.example`](.env.example) en `.env.local` et renseignez-le.
+3. `pnpm install` puis `pnpm dev`.
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+## Structure utile
 
-## Learn More
+| Dossier | Contenu |
+|---|---|
+| `app/` | pages, Server Actions, routes d'envoi et de service des fichiers (`app/api`) |
+| `components/` | interface (`ui/` = shadcn, `site/` = pages publiques, `admin/` = administration) |
+| `lib/` | base de données (`db.ts`), session et mots de passe, stockage des fichiers, validation |
+| `db/` | schéma SQL |
+| `scripts/` | construction du paquet de déploiement |
 
-To learn more about Next.js, take a look at the following resources:
+## Mettre en ligne
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
-
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+Voir [DEPLOYMENT.md](DEPLOYMENT.md) (hébergement Node.js + MySQL type PlanetHoster N0C).

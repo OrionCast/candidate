@@ -1,33 +1,11 @@
-import { cacheLife, cacheTag } from "next/cache"
 import { ClockIcon } from "@/components/site/icons"
 import { Button } from "@/components/ui/button"
-import { createPublicClient } from "@/lib/supabase/public"
+import { getPublication } from "@/lib/site-data"
 
-const DEFAULT_MESSAGE = "Les résultats ne sont pas encore publiés."
-
-async function getPublication() {
-  "use cache"
-  cacheTag("publication")
-  cacheLife("hours")
-
-  const supabase = createPublicClient()
-  const { data } = await supabase
-    .from("publication")
-    .select("content, pdf_file")
-    .eq("id", 1)
-    .maybeSingle()
-
-  return {
-    content: data?.content || DEFAULT_MESSAGE,
-    pdfUrl: data?.pdf_file
-      ? supabase.storage.from("results").getPublicUrl(data.pdf_file).data.publicUrl
-      : null,
-  }
-}
-
-/** Message et PDF des résultats, mis en cache jusqu'à la prochaine publication admin. */
+/** Message et PDF des résultats, mis en cache (une minute) jusqu'à la prochaine publication admin. */
 export async function ResultsSection() {
-  const { content, pdfUrl } = await getPublication()
+  const { content, pdfName } = await getPublication()
+  const pdfUrl = pdfName ? `/api/files/results/${pdfName}` : null
 
   return (
     <section id="resultats" className="border-t border-congo-line bg-gradient-to-br from-[#e8f2ea] to-[#f5faf6] py-12 sm:py-16">

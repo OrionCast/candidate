@@ -1,17 +1,12 @@
-import type { NextConfig } from "next";
-
-const supabaseHost = process.env.NEXT_PUBLIC_SUPABASE_URL ? new URL(process.env.NEXT_PUBLIC_SUPABASE_URL).hostname : null
+import type { NextConfig } from "next"
 
 const nextConfig: NextConfig = {
-  /* config options here */
-  cacheComponents: true,
-  partialPrefetching: true,
+  // Sortie autonome : un dossier prêt à être envoyé sur le serveur Node.js de l'hébergeur.
+  output: "standalone",
   images: {
-    // Galerie : photos d'illustration (Unsplash) et photos envoyées dans Supabase Storage.
-    remotePatterns: [
-      { protocol: "https", hostname: "images.unsplash.com" },
-      ...(supabaseHost ? [{ protocol: "https" as const, hostname: supabaseHost }] : []),
-    ],
+    // Pas d'optimisation côté serveur (elle demande la bibliothèque native « sharp »).
+    // Les photos sont réduites dans le navigateur avant l'envoi.
+    unoptimized: true,
   },
   turbopack: {
     rules: {
@@ -21,6 +16,6 @@ const nextConfig: NextConfig = {
       },
     },
   },
-};
+}
 
-export default nextConfig;
+export default nextConfig

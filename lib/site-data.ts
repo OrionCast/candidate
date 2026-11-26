@@ -1,63 +1,80 @@
-import { cacheLife, cacheTag } from "next/cache"
-import { GALLERY_BUCKET, GALLERY_COLUMNS, mapGallery, type GalleryEntry } from "@/lib/gallery"
-import { NEWS_COLUMNS, mapNews, type NewsItem } from "@/lib/news"
+import "server-only"
+import { cached } from "@/lib/cache"
+import { query, queryOne } from "@/lib/db"
+import { mapGallery, type GalleryEntry } from "@/lib/gallery"
+import { mapNews, type NewsItem } from "@/lib/news"
 import { DEFAULT_SETTINGS, mapSettings, type SiteSettings } from "@/lib/site-settings"
-import { createPublicClient } from "@/lib/supabase/public"
 
 /**
- * Lecture du contenu public. Chaque fonction est mise en cache jusqu'à ce que l'administrateur
- * modifie le contenu correspondant (updateTag). Si la base est indisponible, on retombe sur des
- * valeurs par défaut plutôt que de casser la page.
+ * Lecture du contenu public, mise en cache une minute (et vidée dès qu'un administrateur
+ * modifie le contenu correspondant). Si la base est indisponible, on retombe sur des valeurs
+ * par défaut plutôt que de casser la page.
  */
 
-export async function getSiteSettings(): Promise<SiteSettings> {
-  "use cache"
-  cacheTag("settings")
-  cacheLife("hours")
+export const getSiteSettings = (): Promise<SiteSettings> =>
+  cached("settings", "public", async () => {
+    try {
+      const row = await queryOne<Parameters<typeof mapSettings>[0] & object>("SELECT * FROM site_settings WHERE id = 1")
+      return row ? mapSettings(row) : DEFAULT_SETTINGS
+    } catch {
+      return DEFAULT_SETTINGS
+    }
+  })
 
-  const { data } = await createPublicClient().from("site_settings").select("*").eq("id", 1).maybeSingle()
-  return data ? mapSettings(data) : DEFAULT_SETTINGS
-}
+export const getActiveCities = (): Promise<string[]> =>
+  cached("cities", "active", async () => {
+    try {
+      const rows = await query<{ name: string }>("SELECT name FROM cities WHERE active = 1 ORDER BY name")
+      return rows.map((row) => row.name)
+    } catch {
+      return []
+    }
+  })
 
-export async function getActiveSpecialties(): Promise<string[]> {
-  "use cache"
-  cacheTag("specialties")
-  cacheLife("hours")
+export const getActiveSpecialties = (): Promise<string[]> =>
+  cached("specialties", "active", async () => {
+    try {
+      const rows = await query<{ name: string }>("SELECT name FROM specialties WHERE active = 1 ORDER BY name")
+      return rows.map((row) => row.name)
+    } catch {
+      return []
+    }
+  })
 
-  const { data } = await createPublicClient()
-    .from("specialties")
-    .select("name")
-    .eq("active", true)
-    .order("name")
-  return (data ?? []).map((row) => row.name as string)
-}
+export const getPublishedNews = (): Promise<NewsItem[]> =>
+  cached("news", "published", async () => {
+    try {
+      const rows = await query<Parameters<typeof mapNews>[0]>(
+        "SELECT * FROM news WHERE published = 1 ORDER BY published_at DESC"
+      )
+      return rows.map(mapNews)
+    } catch {
+      return []
+    }
+  })
 
-export async function getPublishedNews(): Promise<NewsItem[]> {
-  "use cache"
-  cacheTag("news")
-  cacheLife("hours")
+export const getPublishedGallery = (): Promise<GalleryEntry[]> =>
+  cached("gallery", "published", async () => {
+    try {
+      const rows = await query<Parameters<typeof mapGallery>[0]>(
+        "SELECT * FROM gallery_items WHERE published = 1 ORDER BY sort_order ASC, created_at DESC"
+      )
+      return rows.flatMap((row) => mapGallery(row) ?? [])
+    } catch {
+      return []
+    }
+  })
 
-  const { data } = await createPublicClient()
-    .from("news")
-    .select(NEWS_COLUMNS)
-    .eq("published", true)
-    .order("published_at", { ascending: false })
-  return (data ?? []).map(mapNews)
-}
+export type Publication = { content: string; pdfName: string | null }
 
-export async function getPublishedGallery(): Promise<GalleryEntry[]> {
-  "use cache"
-  cacheTag("gallery")
-  cacheLife("hours")
-
-  const supabase = createPublicClient()
-  const { data } = await supabase
-    .from("gallery_items")
-    .select(GALLERY_COLUMNS)
-    .eq("published", true)
-    .order("sort_order", { ascending: true })
-    .order("created_at", { ascending: false })
-
-  const publicUrl = (path: string) => supabase.storage.from(GALLERY_BUCKET).getPublicUrl(path).data.publicUrl
-  return (data ?? []).flatMap((row) => mapGallery(row, publicUrl) ?? [])
-}
+export const getPublication = (): Promise<Publication> =>
+  cached("publication", "public", async () => {
+    try {
+      const row = await queryOne<{ content: string; pdf_file: string | null }>(
+        "SELECT content, pdf_file FROM publication WHERE id = 1"
+      )
+      return { content: row?.content || "Les résultats ne sont pas encore publiés.", pdfName: row?.pdf_file ?? null }
+    } catch {
+      return { content: "Les résultats ne sont pas encore publiés.", pdfName: null }
+    }
+  })
